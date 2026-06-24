@@ -1,0 +1,321 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Game: Don't Blink! 👀</title>
+    
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/face_mesh.js" crossorigin="anonymous"></script>
+    
+    <style>
+        * {
+            box-sizing: border-box;
+            margin: 0;
+            padding: 0;
+        }
+        body, html {
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #000;
+        }
+
+        /* WEBCAM AS FULLSCREEN BACKGROUND */
+        #webcam {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+            transform: scaleX(-1); /* Mirror view for natural movement */
+            z-index: 1;
+            background-color: #111;
+        }
+
+        /* UI LAYER OVER THE CAMERA */
+        .ui-layer {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 2;
+            display: flex;
+            flex-direction: column;
+            justify-content: space-between;
+            align-items: center;
+            padding: 20px;
+        }
+
+        /* SMALL CENTERING TOP TITLE */
+        h1 {
+            font-size: 16px;
+            font-weight: 500;
+            color: rgba(255, 255, 255, 0.8);
+            text-shadow: 1px 1px 3px rgba(0,0,0,0.8);
+            letter-spacing: 1px;
+            text-transform: uppercase;
+            text-align: center;
+        }
+
+        /* HIGH SCORE BOX ON THE TOP RIGHT */
+        #highscore-box {
+            position: absolute;
+            top: 20px;
+            right: 20px;
+            background: rgba(0, 0, 0, 0.6);
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            padding: 10px 15px;
+            border-radius: 8px;
+            color: #fff;
+            text-align: right;
+            backdrop-filter: blur(5px);
+        }
+        #highscore-box span {
+            display: block;
+            font-size: 11px;
+            color: #aaa;
+            text-transform: uppercase;
+        }
+        #high-score {
+            font-size: 20px;
+            font-weight: bold;
+            color: #ffcc00;
+        }
+
+        /* CENTER AREA FOR STATUS AND LIVE SCORE */
+        .center-content {
+            flex-grow: 1;
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            width: 90%;
+            max-width: 600px;
+        }
+
+        /* NO BOX TEXT WITH BLACK OUTLINE FOR STATUS */
+        #status {
+            font-size: 22px;
+            font-weight: bold;
+            color: #ffffff;
+            text-shadow: -2px -2px 0 #000, 2px -2px 0 #000, -2px 2px 0 #000, 2px 2px 0 #000, 0 4px 8px rgba(0,0,0,0.8);
+            text-align: center;
+            margin-bottom: 15px;
+            min-height: 50px;
+            text-transform: uppercase;
+            line-height: 1.4;
+        }
+        
+        /* NO BOX TEXT WITH BLACK OUTLINE FOR LIVE SCORE */
+        #score {
+            font-size: 54px;
+            font-weight: 900;
+            color: #ffffff;
+            text-shadow: -3px -3px 0 #000, 3px -3px 0 #000, -3px 3px 0 #000, 3px 3px 0 #000;
+        }
+
+        /* START BUTTON AT THE LOWER CENTER */
+        #action-btn {
+            padding: 15px 40px;
+            font-size: 20px;
+            font-weight: bold;
+            background-color: #ffffff;
+            color: #000000;
+            border: none;
+            border-radius: 30px;
+            cursor: pointer;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.4);
+            margin-bottom: 40px;
+            transition: all 0.2s ease;
+            text-transform: uppercase;
+        }
+        #action-btn:hover {
+            background-color: #e0e0e0;
+            transform: scale(1.05);
+        }
+        #action-btn:active {
+            transform: scale(0.98);
+        }
+        #action-btn:disabled {
+            background-color: #555;
+            color: #aaa;
+            cursor: not-allowed;
+            transform: none;
+            box-shadow: none;
+        }
+    </style>
+</head>
+<body>
+
+    <video id="webcam" autoplay playsinline></video>
+    
+    <div class="ui-layer">
+        
+        <h1>Don't Blink</h1>
+
+        <div id="highscore-box">
+            <span>Best Score</span>
+            <div id="high-score">0.0s</div>
+        </div>
+
+        <div class="center-content">
+            <div id="status">Requesting Camera Permission...</div>
+            <div id="score" style="display: none;">0.0s</div>
+        </div>
+
+        <button id="action-btn" onclick="handleButtonClick()" disabled>Loading...</button>
+        
+    </div>
+
+    <script>
+        const videoElement = document.getElementById('webcam');
+        const statusElement = document.getElementById('status');
+        const scoreElement = document.getElementById('score');
+        const highScoreElement = document.getElementById('high-score');
+        const actionBtn = document.getElementById('action-btn');
+
+        let score = 0;
+        let highScore = parseFloat(localStorage.getItem('eye_game_highscore')) || 0;
+        let gameActive = false;
+        let isAiReady = false;
+        let scoreInterval;
+        let blinkBuffer = 0;
+        
+        const EYE_CLOSED_THRESHOLD = 0.21; 
+
+        highScoreElement.innerText = highScore.toFixed(1) + "s";
+
+        function distance(p1, p2) {
+            return Math.sqrt(Math.pow(p1.x - p2.x, 2) + Math.pow(p1.y - p2.y, 2));
+        }
+
+        function getEyeAspectRatio(eyeLandmarks) {
+            const v1 = distance(eyeLandmarks[1], eyeLandmarks[5]);
+            const v2 = distance(eyeLandmarks[2], eyeLandmarks[4]);
+            const h = distance(eyeLandmarks[0], eyeLandmarks[3]);
+            return (v1 + v2) / (2.0 * h);
+        }
+
+        function onResults(results) {
+            if (!isAiReady) {
+                isAiReady = true;
+                statusElement.innerText = "Face detected! Press START to play.";
+                actionBtn.innerText = "Start";
+                actionBtn.disabled = false;
+            }
+
+            if (!results.multiFaceLandmarks || results.multiFaceLandmarks.length === 0) {
+                if (gameActive) {
+                    statusElement.innerText = "Face lost! Please look at the camera.";
+                }
+                return;
+            }
+
+            if (!gameActive) return;
+
+            const landmarks = results.multiFaceLandmarks[0];
+            const leftEyeIndices = [33, 160, 158, 133, 153, 144];
+            const rightEyeIndices = [362, 385, 387, 263, 373, 380];
+
+            const leftEye = leftEyeIndices.map(idx => landmarks[idx]);
+            const rightEye = rightEyeIndices.map(idx => landmarks[idx]);
+
+            const leftEAR = getEyeAspectRatio(leftEye);
+            const rightEAR = getEyeAspectRatio(rightEye);
+            const avgEAR = (leftEAR + rightEAR) / 2;
+
+            if (avgEAR < EYE_CLOSED_THRESHOLD) {
+                blinkBuffer++;
+                if (blinkBuffer > 3) {
+                    statusElement.innerText = "You blinked!";
+                    endGame();
+                }
+            } else {
+                blinkBuffer = 0;
+                statusElement.innerText = "Eyes open, keep going! 👀";
+            }
+        }
+
+        // Configure MediaPipe Face Mesh
+        const faceMesh = new FaceMesh({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/face_mesh/${file}`
+        });
+
+        faceMesh.setOptions({
+            maxNumFaces: 1,
+            refineLandmarks: true,
+            minDetectionConfidence: 0.5,
+            minTrackingConfidence: 0.5
+        });
+        faceMesh.onResults(onResults);
+
+        // Start Camera and Handle Security Error
+        const camera = new Camera(videoElement, {
+            onFrame: async () => {
+                await faceMesh.send({image: videoElement});
+            },
+            width: 1280,
+            height: 720
+        });
+
+        camera.start().then(() => {
+            statusElement.innerText = "Scanning face...";
+        }).catch(err => {
+            actionBtn.disabled = true;
+            actionBtn.innerText = "Camera Error";
+            
+            // Helpful clear error message for mobile/local file restrictions
+            statusElement.innerHTML = "ERROR: Camera Blocked!<br><small style='font-size:14px; text-transform:none; font-weight:normal; color:#ff9999;'>Please deploy this file to GitHub Pages (https://) to unlock camera access!</small>";
+            console.error(err);
+        });
+
+        function handleButtonClick() {
+            if (!isAiReady) return;
+            if (!gameActive) {
+                startGame();
+            }
+        }
+
+        function startGame() {
+            score = 0;
+            blinkBuffer = 0;
+            gameActive = true;
+            
+            scoreElement.innerText = "0.0s";
+            scoreElement.style.display = "block";
+            actionBtn.style.display = "none";
+            statusElement.innerText = "Game started! Keep your eyes open...";
+
+            scoreInterval = setInterval(() => {
+                if (gameActive) {
+                    score += 0.1;
+                    scoreElement.innerText = score.toFixed(1) + "s";
+                }
+            }, 100);
+        }
+
+        function endGame() {
+            if (!gameActive) return;
+            gameActive = false;
+            clearInterval(scoreInterval);
+            
+            actionBtn.innerText = "Try Again";
+            actionBtn.style.display = "block";
+
+            if (score > highScore) {
+                highScore = score;
+                localStorage.setItem('eye_game_highscore', highScore);
+                highScoreElement.innerText = highScore.toFixed(1) + "s";
+                statusElement.innerText = "New Record! Game Over.";
+            } else {
+                statusElement.innerText = "Game Over!";
+            }
+        }
+    </script>
+</body>
+  </html>
+  
